@@ -1,99 +1,245 @@
-# People's Priorities
+# Fahari — People's Priorities
 
-**AI-powered participatory constituency development planning.**
+**AI-assisted, community-led constituency development planning.**
 
-> Every ward gets a voice, every voice gets counted once, and every priority shows its receipts.
+Fahari gives residents a practical way to report local development needs and gives planners a transparent way to understand those reports. Residents can submit reports through an Africa's Talking-compatible USSD flow. The backend validates and stores submissions, applies deterministic English/Swahili keyword enrichment, and calculates explainable ward-level priorities. A Next.js site introduces the project and provides a read-only planner dashboard.
 
-Residents report development needs (water, roads, health, education, ...) through channels that work on any
-phone: **Africa's Talking USSD, Voice and SMS**, plus a web dashboard. AI turns raw submissions into structured
-records, similar reports are clustered, and a **transparent, equity-aware priority score** gives planners
-explainable intelligence. People provide the signal, AI organises it, humans decide.
+> **People provide the signal. Software organises it. People make the decisions.**
 
-> **All demo data in this repository is synthetic** and the dashboard labels it SYNTHETIC DEMO DATA.
-> It never represents real residents.
+- **Repository:** [Markkaruga254/fahari](https://github.com/Markkaruga254/fahari)
+- **Live landing page/dashboard:** [fahari-dashboard.onrender.com](https://fahari-dashboard.onrender.com)
+- **Planner dashboard:** [Open dashboard](https://fahari-dashboard.onrender.com/dashboard)
+- **Backend API:** [peoples-priorities-api-gsvz.onrender.com](https://peoples-priorities-api-gsvz.onrender.com)
 
-## What actually works today
+> **Data integrity:** All seeded constituency and ward records are synthetic demonstration data. They do not represent real residents, verified complaints, government plans, or measured development outcomes. The dashboard identifies synthetic records.
 
-| Area | State |
+## The problem
+
+Development planning can be disconnected from residents' day-to-day experiences. At the same time, digital participation can exclude people without smartphones, reliable mobile data, or the confidence to use a web application.
+
+Fahari explores an inclusive intake and decision-support workflow: accept reports through basic mobile channels, structure the information, reduce duplicate influence, compare needs using a documented scoring model, and show planners the evidence behind each ranking.
+
+Fahari is a prototype decision-support system—not an automated budgeting or project-allocation authority.
+
+## How it works
+
+1. **Resident intake:** A resident starts a USSD session, enters a ward, selects a category, describes the need, and confirms.
+2. **Validation and persistence:** FastAPI validates the callback and input, normalises the phone number, derives a peppered hash, checks for a recent duplicate, and stores the report in PostgreSQL.
+3. **Enrichment:** A deterministic keyword extractor checks English and Swahili terms and records matched keywords plus an optional suggested category.
+4. **Prioritisation:** The scoring service groups records by ward/category and calculates four explainable components.
+5. **Planner dashboard:** Next.js displays ranked priorities, filters, counts, and score evidence through a server-side API proxy.
+
+Current USSD categories: Water, Roads, Health, Education, and Other.
+
+## What is implemented today
+
+| Capability | Status |
 |---|---|
-| USSD report flow with re-prompts | working, tested |
-| Persistence of reports with peppered phone hash | working, tested |
-| Deterministic keyword enrichment (EN + Swahili) | working, tested |
-| Opt-in SMS confirmation adapter | implemented; fake notifier tested |
-| Priority scoring + GET /priorities (API-key protected, no PII output) | working, tested |
-| Inbound SMS callback POST /sms/&lt;secret&gt; (receipt + replay guard, no report fabricated) | SMS CALLBACK IMPL, tested; not yet wired to AT |
-| Synthetic Mombasa demo data | working, tested |
-| Landing page + dashboard (frontend/, Next.js) | live on Render (see Production deployment); typecheck/test/lint/build green |
-| Voice/STT, clustering, LLM enrichment, project tracking | not implemented |
+| USSD report flow, validation, re-prompts and cancellation | Implemented and tested |
+| PostgreSQL persistence and SQLAlchemy models | Implemented and tested |
+| Normalised, peppered phone hashing | Implemented and tested |
+| USSD callback replay protection | Implemented and tested |
+| English/Swahili deterministic keyword enrichment | Implemented and tested |
+| Explainable priority scoring | Implemented and tested |
+| API-key-protected priorities endpoint | Implemented and tested |
+| Next.js landing page and read-only dashboard | Deployed |
+| Outbound SMS confirmation adapter | Implemented; fake notifier tested; disabled by default |
+| Inbound SMS callback | Implemented and tested as receipt-only; not wired to live AT callback |
+| Voice callback | Basic IVR/DTMF scaffold; does not create reports |
+| Speech-to-text, voice-to-report, LLM enrichment, semantic clustering | Not implemented |
+| Resident report tracking, project/budget tracking, ward map | Not implemented |
 
-## Dashboard
+**Honest product boundary:** Some landing-page illustrations describe the intended future workflow. Visual stages such as urgency scoring, semantic AI classification, merging many reports into clusters, and project dispatch are not implemented backend capabilities.
 
-Live: **https://fahari-dashboard.onrender.com** (landing page at `/`, planner
-dashboard at `/dashboard`, backed by the production API below).
+## Technology stack
 
-The read-only dashboard ranks ward/need combinations, shows score components and evidence, and supports
-window and ward filters. It uses a single server-side API key, has no user login, and does not expose the
-key to the browser. It is intended for a controlled demo/internal environment; no public authentication
-layer or map is included.
+| Layer | Technologies |
+|---|---|
+| Backend | Python, FastAPI, Uvicorn, Pydantic Settings |
+| Persistence | PostgreSQL, SQLAlchemy 2, Psycopg 3 |
+| Channels | Africa's Talking-compatible USSD, SMS and voice callbacks |
+| Enrichment | Python deterministic keyword extractor |
+| Frontend | Next.js 15, React 19, TypeScript |
+| UI | Tailwind CSS 3, Lucide React |
+| Tests | Pytest, HTTPX, SQLite fixtures, PostgreSQL integration tests, Node test runner |
+| Delivery | GitHub Actions, Docker, Docker Compose, Render |
 
-Run it locally with:
-- cd frontend
-- cp .env.example .env.local
-- Set BACKEND_URL and DASHBOARD_API_KEY to the backend values.
-- npm install
-- npm run dev
-- npm test
-- npm run typecheck
-- npm run lint
-- npm run build
+## Priority-scoring model
 
-**Demo:** see [docs/DEMO.md](docs/DEMO.md) for a 5-minute Mombasa walkthrough and `scripts/demo_ussd.sh`.
-For a persistent one-command local stack (database + seeded API + wired dashboard),
-run `./scripts/demo_stack.sh`.
+Each ranked item is one **ward/category pair**. Components are normalised to [0, 1]:
 
-## Backend quick start
+| Component | Weight | Meaning |
+|---|---:|---|
+| Voice | 35% | Distinct residents reporting the need, with diminishing returns |
+| Ward share | 30% | Share of distinct reporters in that ward who raised the category |
+| Persistence | 20% | Distinct reporting days, with diminishing returns |
+| Spread | 15% | Proportion of represented wards reporting the category |
 
-- cp .env.example .env
-- docker compose up -d --build
-- curl localhost:8000/health
-- curl localhost:8000/ready
+`score = 100 × (0.35 × voice + 0.30 × ward_share + 0.20 × persistence + 0.15 × spread)`
 
-## SMS callback (impl, not live)
+The API returns the component values, weights, parameters, and supporting counts. Repeated submissions by the same reporter do not increase the distinct-reporter count for a ward/category pair.
 
-`POST /sms/<WEBHOOK_SECRET>` receives Africa's Talking SMS callbacks (`from`,
-`text`, `id`, `date`). The secret path is checked exactly like the USSD
-callback (wrong secret → 404). Sender numbers are normalized and pepper-hashed
-— raw numbers and message bodies are never stored or logged. Each AT message
-`id` is stored once as an `SmsReceipt` (replays → 200, one effect; missing ids
-fall back to a 10-minute same-phone/same-body window). A free-text SMS carries
-no ward, so v1 deliberately records the receipt only and never fabricates a
-`Submission`. Status: SMS CALLBACK IMPL — do not point AT at it until
-`AT_API_KEY`/`SMS_ENABLED` are configured and the route is deployed.
+This is a transparent heuristic, not a statistical estimate of population-wide need. Phone hashes are not verified identities, ward labels are free text, and the spread denominator includes wards represented in the reporting window. See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md#priority-scoring).
 
-## Layout
+## Architecture at a glance
 
-backend/app/     FastAPI API, channels, notifications, enrichment and priority services
-backend/tests/   pytest
-frontend/        Next.js landing page (/) + planner dashboard (/dashboard)
-frontend/components/landing/  landing sections (Ticker, Nav, Hero, Problem, Journey, Channels, Score, DashboardPreview, StatusPipeline, Actors, Governance, Testimonials, FinalCta, Footer)
-scripts/         seed + smoke scripts
-docs/DEPLOY.md   production deployment notes
+```mermaid
+flowchart TD
+  R[Resident on mobile phone] --> AT[Africa's Talking gateway]
+  AT -->|USSD callback| API[FastAPI backend]
+  AT -->|SMS callback - receipt only| API
+  AT -->|Voice callback - basic IVR| API
+  API --> DB[(PostgreSQL)]
+  API --> ENR[Keyword enrichment]
+  ENR --> DB
+  DB --> SCORE[Priority scoring]
+  SCORE --> P[Protected GET /priorities]
+  DASH[Next.js dashboard] --> PROXY[Server-side API proxy]
+  PROXY -->|X-API-Key| P
+```
 
-## Production deployment
+The frontend and backend are independently deployed Render services. The Next.js proxy keeps the shared dashboard key on the server; it must never be exposed through a `NEXT_PUBLIC_` variable.
 
-Frontend and backend are separate Render services, both auto-deploying from `main`.
-Details in [docs/DEPLOY.md](docs/DEPLOY.md).
+## Repository map
 
-- Frontend: `fahari-dashboard` → https://fahari-dashboard.onrender.com
-  (`cd frontend && npm install && npm run build` / `cd frontend && npm start`)
-- Backend: `peoples-priorities-api-gsvz` → https://peoples-priorities-api-gsvz.onrender.com
-  (Docker, defined in `render.yaml`)
+```text
+backend/
+  app/
+    ai/          deterministic keyword extraction
+    api/         health/readiness and priorities endpoints
+    channels/    USSD, SMS and voice callbacks
+    db/          SQLAlchemy models and sessions
+    notify/      notifier interface and SMS adapters
+    services/    enrichment, confirmation, seed data and scoring
+    stt/         reserved for future speech-to-text work
+  tests/         backend unit and integration tests
+frontend/
+  app/           Next.js routes and server-side API proxy
+  components/
+    dashboard/   planner dashboard
+    landing/     landing-page sections
+  hooks/         UI interaction hooks
+  lib/           API client, configuration, translations and journey data
+  tests/         frontend tests
+docs/            architecture, API, development, demo and deployment guides
+scripts/         local demo and smoke-test scripts
+docker-compose.yml
+render.yaml
+```
 
-Note: the repo has no committed `frontend/package-lock.json`, so the Render
-frontend build uses `npm install`, not `npm ci`.
+## Run locally
 
-## Security basics
+### Prerequisites
 
-Secrets live in .env (git-ignored). Webhooks sit behind a secret path token, inputs are validated and
-length-limited, SQL is parameterised, phone numbers are never logged raw, and AI output is validated before
-it is stored.
+Git, Docker Engine and Docker Compose. For a host-run setup, use Python 3.12+, Node.js 22+, and PostgreSQL 16+.
+
+### Start the complete stack
+
+```bash
+git clone https://github.com/Markkaruga254/fahari.git
+cd fahari
+cp .env.example .env
+```
+
+Set local values for `WEBHOOK_SECRET`, `PHONE_HASH_PEPPER`, and `DASHBOARD_API_KEY` in `.env`. Never reuse production secrets.
+
+```bash
+docker compose up -d --build
+docker compose exec api python -m app.services.demo_seed --reset
+```
+
+- API: `http://localhost:8000`
+- Health: `http://localhost:8000/health`
+- Readiness: `http://localhost:8000/ready`
+- Landing page/dashboard: `http://localhost:3000`
+
+Run the local simulated USSD flow:
+
+```bash
+./scripts/demo_ussd.sh
+```
+
+Or start and seed the stack with `./scripts/demo_stack.sh`. The scripts simulate provider callback requests locally; they do not verify a live telecom integration.
+
+Stop services with `docker compose down`. To remove the local database volume as well, use `docker compose down -v`.
+
+## Tests and quality checks
+
+Backend:
+
+```bash
+cd backend
+python -m venv .venv
+source .venv/bin/activate
+pip install -r requirements.txt
+pytest -q
+```
+
+Frontend:
+
+```bash
+cd frontend
+npm install
+npm test
+npm run typecheck
+npm run lint
+npm run build
+```
+
+GitHub Actions runs backend tests against PostgreSQL and frontend tests/build/typechecking. The repository currently has no committed `frontend/package-lock.json`; use `npm install`, not `npm ci`.
+
+## API overview
+
+| Method | Route | Purpose |
+|---|---|---|
+| GET | `/health` | Process health |
+| GET | `/ready` | Database readiness |
+| POST | `/ussd/{secret}` | USSD callback |
+| POST | `/sms/{secret}` | Inbound SMS receipt callback |
+| POST | `/voice/{secret}` | Basic voice/DTMF callback |
+| GET | `/priorities` | Ranked ward/category priorities; requires `X-API-Key` |
+
+Full request/response documentation: [docs/API.md](docs/API.md).
+
+## Privacy and security
+
+- Callback routes validate secret path tokens using constant-time comparison.
+- Production-like configuration fails fast for missing/weak required secrets and unsafe demo settings.
+- Phone numbers are normalised and pepper-hashed before storage; raw numbers are not stored in submissions.
+- The priorities API returns aggregates, not phone hashes or report descriptions.
+- The frontend calls the backend through a server-side proxy.
+- Inputs and query parameters are bounded; SQL access uses SQLAlchemy.
+- Synthetic records are tagged and surfaced in API/dashboard metadata.
+
+The current dashboard is still a controlled-demo/internal interface: it uses one shared API key and has no planner accounts, roles, or audit trail. These safeguards do not by themselves make the prototype ready for unrestricted public deployment.
+
+## Deployment
+
+Frontend and backend are separate Render services, auto-deploying from `main`.
+
+- Frontend: [fahari-dashboard.onrender.com](https://fahari-dashboard.onrender.com)
+- Backend: [peoples-priorities-api-gsvz.onrender.com](https://peoples-priorities-api-gsvz.onrender.com)
+
+See [docs/DEPLOY.md](docs/DEPLOY.md) before changing service configuration. Keep secrets in environment settings and never commit them.
+
+## Documentation
+
+- [Architecture and data flow](docs/ARCHITECTURE.md)
+- [API reference](docs/API.md)
+- [Developer setup and contribution guide](docs/DEVELOPMENT.md)
+- [Five-minute demo walkthrough](docs/DEMO.md)
+- [Production deployment notes](docs/DEPLOY.md)
+
+## Roadmap
+
+The next meaningful engineering steps include canonical ward identifiers, schema migrations, planner authentication and audit trails, provider-verified end-to-end channel tests, speech-to-text, evaluated multilingual classification, traceable report clustering, ward mapping, project/budget tracking, data-retention controls, monitoring, backups, and incident procedures.
+
+Priorities should remain advisory. Human review, explainability, and the ability to correct or challenge data are core requirements.
+
+## Contributing
+
+Open an issue for substantial changes, keep pull requests focused, add tests, and update documentation when API/data contracts change. Never commit secrets or real resident personal data. Clearly label functionality as implemented, simulated, or planned. See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
+
+## License
+
+No license file is currently present. Until one is added, assume the repository is not explicitly licensed for reuse.
